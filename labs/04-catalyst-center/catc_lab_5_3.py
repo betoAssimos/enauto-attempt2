@@ -27,11 +27,10 @@ baseline1 = fetch()
 print("baseline1:", [d["hostname"] for d in baseline1])
 print("-------------------------------------------------------")
 
-# TODO 1 — same call, both parameters, page size 2, offset value A
 baseline2 = fetch(params={"offset": 1, "limit": 1})
 print("baseline2:", [d["hostname"] for d in baseline2])
 print("-------------------------------------------------------")
-# TODO 2 — same call, both parameters, page size 2, offset value B
+
 #baseline3 = fetch(params={"offset": 0, "limit": 2})
 #print("baseline3:", [d["hostname"] for d in baseline3])
 #print("-------------------------------------------------------")

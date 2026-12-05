@@ -1,100 +1,129 @@
 import os
-import requests
-import urllib3
-import json
-from requests.auth import HTTPBasicAuth
-from dotenv import load_dotenv
 import time
 
-load_dotenv()
+import requests
+import urllib3
+from requests.auth import HTTPBasicAuth
+from dotenv import load_dotenv
+
+load_dotenv(override=True)
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 BASE_URL = os.environ["CATC_BASE_URL"]
 USERNAME = os.environ["CATC_USERNAME"]
 PASSWORD = os.environ["CATC_PASSWORD"]
 
-def get_token():
-    """Get an authenticatioon token fromo Catalyst Center API"""
-    AUTH_PATH = "/dna/system/api/v1/auth/token"
-    url=f"{BASE_URL}{AUTH_PATH}"
-    resp = requests.post(url, auth=HTTPBasicAuth(USERNAME, PASSWORD), verify=False)
-    resp.raise_for_status()
-    return resp.json()["Token"]
+#################### FUNCTIONS #########################
+def get_token(session):
+    """Get a token from the Catalyst Center API."""
+    url = f"{BASE_URL}/dna/system/api/v1/auth/token"
+    r = session.post(url, auth=HTTPBasicAuth(USERNAME, PASSWORD), timeout=30)
+    r.raise_for_status()
+    return r.json()["Token"]
 
-def get_device_list( headers):
-    """Get a list of network devices from DNAC"""
-    device_url = "/dna/intent/api/v1/onboarding/pnp-device"
-    url = f"{BASE_URL}{device_url}"
-    resp = requests.get(url, headers=headers, verify=False)
-    resp.raise_for_status()
-    data = resp.json()
-    return data
+def get_pnp_devices(session):
+    """Get all devices in the PnP database."""
+    url = f"{BASE_URL}/dna/intent/api/v1/onboarding/pnp-device"
+    r = session.get(url, timeout=30)
+    r.raise_for_status()
+    return r.json()  # [Likely] bare list, no "response" wrapper
 
-def get_sites(headers):
-    """Get a list of sites from DNAC"""
-    site_url = "/dna/intent/api/v1/site"
-    url = f"{BASE_URL}{site_url}"
-    resp = requests.get(url, headers=headers, verify=False)
-    resp.raise_for_status()
-    data = resp.json()
-    return data
-
-def post_claim(claim, headers):
-    url = f"{BASE_URL}/dna/intent/api/v1/onboarding/pnp-device/site-claim"
-    r = requests.post(url, json=claim, headers=headers, verify=False)
-
-    print("HTTP Status:", r.status_code)
-    print("Response:", json.dumps(r.json(), indent=2))
-
+def get_pnp_device(session, device_id):
+    """Get one PnP device by its PnP id."""
+    url = f"{BASE_URL}/dna/intent/api/v1/onboarding/pnp-device/{device_id}"
+    r = session.get(url, timeout=30)
     r.raise_for_status()
     return r.json()
 
-def get_task(task_id, headers):
-    url = f"{BASE_URL}/dna/intent/api/v1/task/{task_id}"
-    r = requests.get(url, headers=headers, verify=False)
+def get_sites(session):
+    """Get all sites."""
+    url = f"{BASE_URL}/dna/intent/api/v1/site"
+    r = session.get(url, timeout=30)
     r.raise_for_status()
+    return r.json()["response"]
 
-    task = r.json()["response"]
-    print("End time:", task.get("endTime"))
-    print("Is error:", task.get("isError"))
-    print("Failure reason:", task.get("failureReason"))
-    return task
+def post_site_claim(session, claim):
+    """Claim a PnP device to a site (Day-0)."""
+    url = f"{BASE_URL}/dna/intent/api/v1/onboarding/pnp-device/site-claim"
+    r = session.post(url, json=claim, timeout=30)
+    r.raise_for_status()
+    return r.json()  # [Likely] {"response": "Device Claimed", ...} - no taskId
 
-def wait_for_task(task_id, headers, timeout=30):
-    for _ in range(timeout):
-        t = get_task(task_id, headers)
-        if t.get("endTime"):
-            if t.get("isError"):
-                raise RuntimeError(t.get("failureReason", "task failed"))
-            return t
-        time.sleep(2)
-    raise TimeoutError("task did not complete in time")
+#################### HELPERS #########################
+def find_pnp_device(devices, serial):
+    """Return the PnP device matching a serial number, or None."""
+    for device in devices:
+        if device.get("deviceInfo", {}).get("serialNumber") == serial:
+            return device
+    return None
 
+def find_site(sites, hierarchy):
+    """Return the site matching a name hierarchy, or None."""
+    for site in sites:
+        if site.get("siteNameHierarchy") == hierarchy:
+            return site
+    return None
 
-TOKEN = get_token()
-new_headers = {"X-Auth-Token": TOKEN, "Content-Type": "application/json"}
-print("Authenticated; token lenght:", len(TOKEN))
-devices = get_device_list(new_headers)
-print(f"Devices: {devices}")
-sites = get_sites(new_headers)
-print(f"Sites: {sites}")
-claim = {
-    "deviceId": "a1b2c3d4-0000-1111-2222-333344445555",
-    "siteId": "a1b2c3d4-0000-1111-2222-333344446666",
-    "type": "Default",
-    "imageInfo": {
-        "imageId": "ios-xe-17.12.img.uuid", "skip": False
-    },
-    "configInfo": {
-        "configId": "day0-branch-template-uuid",
-        "configParameters": [
-            {"key": "HOSTNAME", "value": "BRANCH07-SW01"},
-            {"key": "MGMT_IP", "value": "10.7.0.2"}
-        ]
-    },
-}
-# r = post_claim(claim, new_headers)
-# print(r)
-# task = r["response"]["taskId"]
-# result = wait_for_task(task, new_headers)
-# print("Task complete:", result["progress"])
+def build_claim(device_id, site_id, image_id, config_id, params):
+    """Build the site-claim payload."""
+    return {
+        "deviceId": device_id,
+        "siteId": site_id,
+        "type": "Default",
+        "imageInfo": {"imageId": image_id, "skip": False},
+        "configInfo": {
+            "configId": config_id,
+            "configParameters": [{"key": k, "value": v} for k, v in params.items()],
+        },
+    }
+
+def wait_for_state(session, device_id, target="Provisioned", attempts=60, interval=10):
+    """Poll PnP state until target or Error."""
+    for _ in range(attempts):
+        state = get_pnp_device(session, device_id).get("deviceInfo", {}).get("state")
+        print("PnP state:", state)
+        if state == target:
+            return state
+        if state == "Error":
+            raise RuntimeError("PnP onboarding failed")
+        time.sleep(interval)
+    raise TimeoutError(f"device did not reach {target}")
+
+if __name__ == "__main__":
+    SERIAL = "FOC1234X0AB"
+    SITE = "Global/US/Branch07"
+    IMAGE_ID = "ios-xe-17.12.img.uuid"
+    CONFIG_ID = "day0-branch-template-uuid"
+    PARAMS = {"HOSTNAME": "BRANCH07-SW01", "MGMT_IP": "10.7.0.2"}
+
+    with requests.Session() as session:
+        session.verify = False
+        session.headers.update({"Accept": "application/json"})
+        token = get_token(session)
+        session.headers.update({"X-Auth-Token": token, "Content-Type": "application/json"})
+
+        pnp_devices = get_pnp_devices(session)
+        print("PnP devices:", len(pnp_devices))
+        for d in pnp_devices:
+            info = d.get("deviceInfo", {})
+            print(info.get("serialNumber"), info.get("state"))
+
+        sites = get_sites(session)
+        device = find_pnp_device(pnp_devices, SERIAL)
+        site = find_site(sites, SITE)
+
+        if not pnp_devices:
+            print("BLOCKED: PnP database is empty")
+        elif device is None:
+            print(f"Serial {SERIAL} not in PnP database")
+        elif site is None:
+            print(f"Site {SITE} not found")
+        elif device["deviceInfo"].get("state") != "Unclaimed":
+            print("Device not Unclaimed:", device["deviceInfo"].get("state"))
+        else:
+            claim = build_claim(device["id"], site["id"], IMAGE_ID, CONFIG_ID, PARAMS)
+            print("Claim payload:", claim)
+            # result = post_site_claim(session, claim)
+            # print(result)
+            # final = wait_for_state(session, device["id"])
+            # print("Final state:", final)

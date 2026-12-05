@@ -1,7 +1,7 @@
 import cli
 ospf_output = cli.execute("show ip ospf neighbor")
 print(ospf_output)
-routerID = "10.200.99"
+routerID = "10.200.99.1"
 intf = "GigabitEthernet4"
 neighbor_found = False
 result = ospf_output.splitlines()
